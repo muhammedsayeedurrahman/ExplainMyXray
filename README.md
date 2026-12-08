@@ -35,26 +35,11 @@
 
 ### 🔍 Multi-Disease Detection
 
-Detects and localizes 14 pathologies from the NIH ChestX-ray14 dataset:
-- Atelectasis
-- Cardiomegaly
-- Effusion
-- Infiltration
-- Mass
-- Nodule
-- Pneumonia
-- Pneumothorax
-- Consolidation
-- Edema
-- Emphysema
-- Fibrosis
-- Pleural Thickening
-- Hernia
+Generates a structured FINDINGS / LOCATIONS / IMPRESSION report from a chest X-ray. The model was fine-tuned on PadChest labels (see [docs/method.md](docs/method.md)); the set of findings it can name is not fixed to a 14-class list.
 
 ### 📍 Disease Localization
 
 - **Bounding Box Generation**: Draws boxes around disease regions
-- **Heatmap Visualization**: Grad-CAM-based attention maps
 - **Anatomical Region Mapping**: "Right lower lobe pneumonia" not just "pneumonia detected"
 
 ### 🗣️ Natural Language Reporting
@@ -76,51 +61,21 @@ Into this:
 ## 🏗️ Architecture
 
 ```
-┌────────────────────┐
-│  Chest X-ray Image │
-│     (PNG/DICOM)    │
-└─────────┬──────────┘
-          │
-          ▼
-┌──────────────────────────────────┐
-│  Image Preprocessing             │
-│  - Resize to 512x512             │
-│  - Histogram Equalization        │
-│  - Normalization                 │
-└─────────┬────────────────────────┘
-          │
-          ▼
-┌──────────────────────────────────┐
-│  Vision Encoder (DenseNet-121)   │
-│  Pre-trained on ChestX-ray14     │
-│  Outputs: 1024-dim features      │
-└─────────┬────────────────────────┘
-          │
-          ├─────────────────────────┐
-          │                         │
-          ▼                         ▼
-┌─────────────────┐       ┌────────────────────┐
-│  Disease        │       │  Localization      │
-│  Classification │       │  Module (Faster    │
-│  (Multi-label)  │       │  R-CNN)            │
-└────────┬────────┘       └─────────┬──────────┘
-         │                          │
-         │                          │
-         └──────────┬───────────────┘
-                    │
-                    ▼
-          ┌──────────────────────┐
-          │  MedGemma-4B LLM     │
-          │  - Input: Findings   │
-          │  - Output: Report    │
-          └──────────┬───────────┘
-                     │
-                     ▼
-          ┌──────────────────────┐
-          │  Patient-Friendly    │
-          │  Report + Advice     │
-          └──────────────────────┘
+Chest X-ray image
+      |
+      v
+MedGemma-4B (google/medgemma-4b-it, QLoRA adapter)
+  PaliGemma-style: Medical SigLIP vision encoder + Gemma 3 decoder
+      |
+      v
+Structured report: FINDINGS / LOCATIONS / IMPRESSION
+(LOCATIONS uses the model's native <loc> tokens for bounding boxes)
+      |
+      v
+Patient-friendly explanation
 ```
+
+See [docs/architecture.md](docs/architecture.md) for the fine-tuning phases.
 
 ---
 
@@ -128,15 +83,9 @@ Into this:
 
 | Component | Technology |
 |-----------|------------|
-| **Vision Model** | DenseNet-121 (pre-trained on ChestX-ray14) |
-| **Medical LLM** | Google MedGemma-4B (fine-tuned) |
-| **Object Detection** | Faster R-CNN with ResNet-50 backbone |
-| **Explainability** | Grad-CAM, attention visualization |
+| **Model** | Google MedGemma-4B (`google/medgemma-4b-it`) with a QLoRA adapter |
 | **Backend** | FastAPI, Python 3.10+ |
-| **Medical Imaging** | PyDICOM, SimpleITK, OpenCV |
 | **ML Framework** | PyTorch 2.0+, Hugging Face Transformers |
-| **Deployment** | Docker, AWS SageMaker |
-| **Visualization** | Matplotlib, Seaborn, Plotly |
 
 ---
 
@@ -251,58 +200,20 @@ print(results['visualization_path'])
 
 ---
 
-## 📊 Model Performance
+## 📊 Results
 
-### Disease Classification (ChestX-ray14 Test Set)
+Figures come from [docs/results.md](docs/results.md). They are training-run results recorded by the author, not an independent evaluation, and the evaluation outputs are not committed.
 
-| Metric | Score |
-|--------|-------|
-| **AUC-ROC (Average)** | 0.842 |
-| **Precision** | 0.78 |
-| **Recall** | 0.82 |
-| **F1-Score** | 0.80 |
+| Item | Result |
+|------|--------|
+| Phase 1 data | 34,614 PadChest X-rays (train 31,152 / val 1,731 / test 1,731) |
+| Phase 1 token accuracy | 84.53% |
+| Phase 2 data | Indiana University CXR bounding-box annotations |
+| Spatial generalisation | Three qualitative checks (normal lungs, unseen right-lung pathology, cardiomegaly); no IoU or recall figure is recorded |
 
-### Per-Disease Performance
+Earlier versions of this README listed AUC-ROC, IoU, radiologist ratings and Kaggle leaderboard ranks. Nothing in the repository supports them, so they were removed.
 
-| Disease | AUC-ROC | Precision | Recall |
-|---------|---------|-----------|--------|
-| Pneumonia | **0.91** | 0.85 | 0.88 |
-| Cardiomegaly | 0.89 | 0.82 | 0.86 |
-| Pneumothorax | 0.87 | 0.79 | 0.81 |
-| Effusion | 0.86 | 0.77 | 0.84 |
-| Atelectasis | 0.82 | 0.74 | 0.78 |
-
-### Localization Accuracy
-
-- **IoU (Intersection over Union)**: 0.68
-- **Localization Recall**: 73% (disease region correctly identified)
-
-### Report Quality (Human Evaluation by Radiologists)
-
-- **Medical Accuracy**: 4.3/5.0
-- **Patient Comprehension**: 4.7/5.0 (non-medical professionals)
-- **Actionability**: 4.5/5.0 (clear next steps)
-
----
-
-## 🧪 Dataset
-
-Trained and evaluated on:
-
-- **NIH ChestX-ray14**: 112,120 frontal-view X-rays from 30,805 patients
-- **MIMIC-CXR**: 377,110 chest X-rays with radiology reports
-- **Custom annotated localization dataset**: 5,000 images with bounding boxes
-
----
-
-## 🏆 Kaggle Competition Results
-
-**Kaggle MedGemma Impact Challenge**
-
-- **Submission Date**: February 2026
-- **Public Leaderboard**: Top 15%
-- **Private Leaderboard**: Top 20%
-- **Innovation Score**: 4.8/5.0 (judged by medical professionals)
+> Research prototype. Not a medical device and not for clinical decisions.
 
 ---
 
@@ -382,19 +293,13 @@ MIT License - See [LICENSE](LICENSE) for details.
 ## 🙏 Acknowledgments
 
 - **Google Research** for MedGemma-4B
-- **NIH Clinical Center** for ChestX-ray14 dataset
-- **MIT CSAIL** for MIMIC-CXR dataset
 - **Kaggle** for hosting the MedGemma Impact Challenge
-- Radiologists who provided feedback and validation
 
 ---
 
 ## 📚 References
 
-1. Wang et al. (2017). ChestX-ray8: Hospital-scale Chest X-ray Database
-2. Irvin et al. (2019). CheXpert: A Large Chest Radiograph Dataset
-3. Johnson et al. (2019). MIMIC-CXR Dataset
-4. Google Research (2024). MedGemma: Medical Large Language Models
+1. Google Research (2024). MedGemma: Medical Large Language Models
 
 ---
 
